@@ -1,0 +1,32 @@
+[package]
+name = "neural-drift"
+version = "0.1.0"
+edition = "2021"
+authors = ["Your Name <your.email@example.com>"]
+description = "A Rust library for detecting and measuring concept drift in machine learning model predictions"
+license = "MIT"
+repository = "https://github.com/yourusername/neural-drift"
+keywords = ["machine-learning", "drift-detection", "monitoring", "statistics"]
+categories = ["science", "algorithms"]
+readme = "README.md"
+
+[dependencies]
+statrs = "0.16"
+thiserror = "1.0"
+serde = { version = "1.0", features = ["derive"], optional = true }
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+rand = "0.8"
+
+[[bench]]
+name = "drift_detection_bench"
+harness = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
