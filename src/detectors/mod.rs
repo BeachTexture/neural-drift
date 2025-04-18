@@ -1,50 +1,43 @@
-//! Drift detection algorithms module
+//! Drift detection algorithms
 //!
-//! This module provides various statistical tests for detecting concept drift
-//! in machine learning model predictions.
+//! This module contains various statistical algorithms for detecting concept drift
+//! in streaming data.
 
-mod kolmogorov_smirnov;
-mod population_stability;
+pub mod adwin;
 
-pub use kolmogorov_smirnov::KolmogorovSmirnovDetector;
-pub use population_stability::PopulationStabilityDetector;
+pub use adwin::{AdwinDetector, AdwinConfig};
 
-use crate::error::Result;
-
-/// Trait defining the interface for drift detection algorithms
+/// Trait for drift detection algorithms
 pub trait DriftDetector {
-    /// Set the baseline distribution for comparison
-    fn set_baseline(&mut self, baseline: &[f64]) -> Result<()>;
+    /// Update the detector with a new data point
+    /// Returns true if drift is detected
+    fn update(&mut self, value: f64) -> crate::error::DriftResult<bool>;
     
-    /// Detect if drift has occurred in the given data
-    fn detect_drift(&mut self, current_data: &[f64]) -> bool;
+    /// Check if drift was detected in the last update
+    fn drift_detected(&self) -> bool;
     
-    /// Get the severity score of the last detected drift (0.0 = no drift, 1.0 = maximum drift)
-    fn drift_severity(&self) -> f64;
-    
-    /// Get the p-value or confidence score of the last test
-    fn confidence_score(&self) -> f64;
-    
-    /// Reset the detector state
+    /// Reset the detector to initial state
     fn reset(&mut self);
+    
+    /// Get the current window size (if applicable)
+    fn window_size(&self) -> usize;
 }
 
-/// Helper function to validate input data
-pub(crate) fn validate_data(data: &[f64], min_size: usize) -> Result<()> {
-    if data.is_empty() {
-        return Err(crate::error::DriftError::EmptyData);
+/// Implement the trait for AdwinDetector
+impl DriftDetector for AdwinDetector {
+    fn update(&mut self, value: f64) -> crate::error::DriftResult<bool> {
+        self.update(value)
     }
     
-    if data.len() < min_size {
-        return Err(crate::error::DriftError::InsufficientData {
-            required: min_size,
-            provided: data.len(),
-        });
+    fn drift_detected(&self) -> bool {
+        self.drift_detected()
     }
     
-    if data.iter().any(|&x| x.is_nan() || x.is_infinite()) {
-        return Err(crate::error::DriftError::InvalidData("Data contains NaN or infinite values".to_string()));
+    fn reset(&mut self) {
+        self.reset()
     }
     
-    Ok(())
+    fn window_size(&self) -> usize {
+        self.window_size()
+    }
 }
