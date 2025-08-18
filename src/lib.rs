@@ -1,65 +1,87 @@
-//! Neural Drift - A Rust library for detecting concept drift in machine learning models
+//! # Neural Drift
+//!
+//! A Rust library for detecting and measuring concept drift in machine learning 
+//! model predictions over time.
 //!
 //! This library provides statistical algorithms for detecting when the underlying
-//! distribution of data changes over time, which can indicate that a machine learning
-//! model needs to be retrained or updated.
+//! data distribution changes in streaming scenarios, which is crucial for maintaining
+//! machine learning model performance over time.
 //!
-//! # Features
+//! ## Features
 //!
-//! - **Statistical drift detection algorithms**: Implementation of proven algorithms
-//!   like ADWIN (Adaptive Windowing) for robust drift detection
-//! - **Sliding window analysis**: Efficient processing of streaming data with
-//!   configurable window sizes
-//! - **Configurable sensitivity**: Adjustable thresholds and parameters for
-//!   different use cases and data characteristics
+//! - **Statistical drift detection algorithms** - Implements ADWIN and other proven methods
+//! - **Sliding window analysis for streaming data** - Efficient memory-bounded analysis  
+//! - **Configurable sensitivity thresholds and alerts** - Customizable detection parameters
 //!
-//! # Quick Start
+//! ## Quick Start
 //!
 //! ```rust
-//! use neural_drift::detectors::AdwinDetector;
+//! use neural_drift::{detectors::AdwinDetector, DriftResult};
 //!
-//! let mut detector = AdwinDetector::new();
+//! # fn main() -> DriftResult<()> {
+//! // Create a new ADWIN detector with default confidence
+//! let mut detector = AdwinDetector::new(0.002)?;
 //!
-//! // Process streaming data
-//! for value in data_stream {
-//!     match detector.update(value) {
-//!         Ok(drift_detected) => {
-//!             if drift_detected {
-//!                 println!("Concept drift detected!");
-//!                 // Take action: retrain model, alert system, etc.
-//!             }
-//!         }
-//!         Err(e) => eprintln!("Error processing data: {}", e),
+//! // Process streaming predictions  
+//! let predictions = vec![0.8, 0.7, 0.9, 0.3, 0.2, 0.1];
+//!
+//! for prediction in predictions {
+//!     if detector.add_element(prediction)? {
+//!         println!("Concept drift detected!");
 //!     }
 //! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## Sliding Window Analysis
+//!
+//! ```rust
+//! use neural_drift::window::SlidingWindow;
+//!
+//! // Create a sliding window with capacity of 100 elements
+//! let mut window = SlidingWindow::new(100);
+//!
+//! // Add elements to the window
+//! window.push(0.85);
+//! window.push(0.82);
+//!
+//! // Get statistics
+//! let mean = window.mean();
+//! let variance = window.variance();
+//!
+//! println!("Window mean: {:.3}, variance: {:.3}", mean, variance);
 //! ```
 
 pub mod detectors;
 pub mod error;
 pub mod window;
 
-pub use detectors::{AdwinDetector, AdwinConfig, DriftDetector};
+/// Re-export commonly used types for convenience
 pub use error::{DriftError, DriftResult};
 pub use window::SlidingWindow;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_library_integration() {
-        let mut detector = AdwinDetector::new();
-        
-        // Test basic functionality
-        assert_eq!(detector.window_size(), 0);
-        assert!(!detector.drift_detected());
-        
-        // Add some data points
-        for i in 0..10 {
-            let result = detector.update(i as f64);
-            assert!(result.is_ok());
-        }
-        
-        assert_eq!(detector.window_size(), 10);
-    }
+/// Trait for all drift detection algorithms
+/// 
+/// This trait defines the common interface that all drift detectors must implement.
+/// It provides a standardized way to add new data points and check for concept drift.
+pub trait DriftDetector {
+    /// Add a new data element to the detector
+    /// 
+    /// Returns `true` if concept drift is detected, `false` otherwise.
+    /// 
+    /// # Arguments
+    /// 
+    /// * `value` - The new data point to analyze
+    /// 
+    /// # Returns
+    /// 
+    /// A `DriftResult<bool>` indicating whether drift was detected
+    fn add_element(&mut self, value: f64) -> DriftResult<bool>;
+    
+    /// Get the total number of elements processed
+    fn total_elements(&self) -> usize;
+    
+    /// Reset the detector to its initial state
+    fn reset(&mut self);
 }
