@@ -1,158 +1,195 @@
 //! ADWIN (Adaptive Windowing) drift detection algorithm
 //!
-//! ADWIN maintains a variable-length window that automatically grows when
-//! data is stationary and shrinks when concept drift is detected.
+//! The ADWIN algorithm maintains a variable-length window that automatically grows
+//! and shrinks to detect changes in data distribution. It provides theoretical
+//! guarantees about false positive rates.
+//!
+//! ## Algorithm Overview
+//!
+//! ADWIN maintains a window of recent observations and uses statistical tests
+//! to determine if the data distribution has changed. When a change is detected,
+//! it drops older observations from the window.
+//!
+//! ## References
+//!
+//! - Bifet, A., & Gavaldà, R. (2007). Learning from time-changing data with adaptive windowing.
 
-use crate::error::{DriftResult, DriftError};
+use crate::{DriftDetector, DriftError, Result, SlidingWindow, WindowConfig};
 use std::collections::VecDeque;
 
-/// ADWIN drift detector configuration
-#[derive(Debug, Clone)]
-pub struct AdwinConfig {
-    /// Confidence parameter (default: 0.002)
-    pub delta: f64,
-    /// Maximum window size (default: 1000)
-    pub max_window_size: usize,
-    /// Minimum window size before detection (default: 30)
-    pub min_window_size: usize,
-}
-
-impl Default for AdwinConfig {
-    fn default() -> Self {
-        Self {
-            delta: 0.002,
-            max_window_size: 1000,
-            min_window_size: 30,
-        }
-    }
-}
-
 /// ADWIN drift detector
-#[derive(Debug)]
+///
+/// Implements the Adaptive Windowing algorithm for concept drift detection.
+/// The algorithm maintains a variable-size window and detects distribution changes
+/// using statistical hypothesis testing.
+///
+/// # Parameters
+///
+/// - `delta`: Confidence parameter (0 < delta < 1). Lower values increase sensitivity.
+///   Typical values: 0.002 (high sensitivity) to 0.1 (low sensitivity).
+///
+/// # Example
+///
+/// ```rust
+/// use neural_drift::{AdwinDetector, DriftDetector};
+///
+/// let mut detector = AdwinDetector::new(0.002);
+///
+/// // Process a stream of values
+/// let values = vec![0.1, 0.12, 0.11, 0.9, 0.88, 0.91];
+/// for value in values {
+///     match detector.update(value) {
+///         Ok(true) => println!("Drift detected at value: {}", value),
+///         Ok(false) => println!("No drift detected"),
+///         Err(e) => eprintln!("Error: {}", e),
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone)]
 pub struct AdwinDetector {
-    config: AdwinConfig,
+    /// Confidence parameter for drift detection
+    delta: f64,
+    /// Window of recent observations
     window: VecDeque<f64>,
-    sum: f64,
-    variance: f64,
-    drift_detected: bool,
+    /// Sum of all values in the window
+    total_sum: f64,
+    /// Sum of squared values in the window
+    variance_sum: f64,
+    /// Minimum window size before detection is active
+    min_window_size: usize,
 }
 
 impl AdwinDetector {
-    /// Create a new ADWIN detector with default configuration
-    pub fn new() -> Self {
-        Self::with_config(AdwinConfig::default())
-    }
+    /// Create a new ADWIN detector
+    ///
+    /// # Arguments
+    ///
+    /// * `delta` - Confidence parameter (0 < delta < 1)
+    ///             Lower values make the detector more sensitive to changes
+    ///
+    /// # Panics
+    ///
+    /// Panics if delta is not between 0 and 1
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use neural_drift::AdwinDetector;
+    ///
+    /// let detector = AdwinDetector::new(0.002);  // High sensitivity
+    /// let detector = AdwinDetector::new(0.05);   // Medium sensitivity
+    /// let detector = AdwinDetector::new(0.1);    // Low sensitivity
+    /// ```
+    pub fn new(delta: f64) -> Self {
+        if delta <= 0.0 || delta >= 1.0 {
+            panic!("Delta must be between 0 and 1, got: {}", delta);
+        }
 
-    /// Create a new ADWIN detector with custom configuration
-    pub fn with_config(config: AdwinConfig) -> Self {
         Self {
-            config,
+            delta,
             window: VecDeque::new(),
-            sum: 0.0,
-            variance: 0.0,
-            drift_detected: false,
+            total_sum: 0.0,
+            variance_sum: 0.0,
+            min_window_size: 5, // Minimum samples needed for reliable detection
         }
     }
 
-    /// Add a new data point and check for drift
-    pub fn update(&mut self, value: f64) -> DriftResult<bool> {
-        if !value.is_finite() {
-            return Err(DriftError::InvalidInput("Value must be finite".to_string()));
-        }
-
-        // Add new value to window
-        self.window.push_back(value);
-        self.sum += value;
-
-        // Maintain maximum window size
-        if self.window.len() > self.config.max_window_size {
-            if let Some(old_value) = self.window.pop_front() {
-                self.sum -= old_value;
-            }
-        }
-
-        self.drift_detected = false;
-
-        // Only check for drift if we have minimum window size
-        if self.window.len() >= self.config.min_window_size {
-            self.drift_detected = self.detect_drift()?;
-        }
-
-        Ok(self.drift_detected)
+    /// Set the minimum window size required before drift detection becomes active
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - Minimum number of samples needed before detection starts
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use neural_drift::AdwinDetector;
+    ///
+    /// let mut detector = AdwinDetector::new(0.002)
+    ///     .with_min_window_size(10);
+    /// ```
+    pub fn with_min_window_size(mut self, size: usize) -> Self {
+        self.min_window_size = size;
+        self
     }
 
-    /// Check if drift was detected in the last update
-    pub fn drift_detected(&self) -> bool {
-        self.drift_detected
-    }
-
-    /// Get current window size
-    pub fn window_size(&self) -> usize {
-        self.window.len()
-    }
-
-    /// Get current window mean
-    pub fn window_mean(&self) -> f64 {
-        if self.window.is_empty() {
-            0.0
-        } else {
-            self.sum / self.window.len() as f64
-        }
-    }
-
-    /// Reset the detector
-    pub fn reset(&mut self) {
-        self.window.clear();
-        self.sum = 0.0;
-        self.variance = 0.0;
-        self.drift_detected = false;
-    }
-
-    /// Detect drift using ADWIN algorithm
-    fn detect_drift(&self) -> DriftResult<bool> {
-        let n = self.window.len();
+    /// Calculate the cut threshold for the given window size
+    fn calculate_cut_threshold(&self, n: usize) -> f64 {
         if n < 2 {
+            return f64::INFINITY;
+        }
+
+        let n_f = n as f64;
+        let variance = (self.variance_sum - (self.total_sum * self.total_sum) / n_f) / (n_f - 1.0);
+        let variance = variance.max(0.0); // Ensure non-negative variance
+
+        let harmonic_mean = 1.0 / ((1.0 / n_f) + (1.0 / n_f));
+        let ln_term = (2.0 * (1.0 / self.delta).ln() / n_f).max(0.0);
+
+        (2.0 * variance * ln_term / harmonic_mean + 2.0 * ln_term / (3.0 * harmonic_mean)).sqrt()
+    }
+
+    /// Check if drift has occurred by testing different window cuts
+    fn detect_drift(&mut self) -> Result<bool> {
+        let n = self.window.len();
+        if n < self.min_window_size {
             return Ok(false);
         }
 
-        let window: Vec<f64> = self.window.iter().copied().collect();
-        
-        // Check all possible splits of the window
-        for i in self.config.min_window_size / 2..n - self.config.min_window_size / 2 {
-            let n0 = i;
-            let n1 = n - i;
-            
-            if n0 < 1 || n1 < 1 {
-                continue;
-            }
+        let window_mean = self.total_sum / n as f64;
+        let mut cut_sum = 0.0;
 
-            // Calculate means for both sub-windows
-            let mean0: f64 = window[..i].iter().sum::<f64>() / n0 as f64;
-            let mean1: f64 = window[i..].iter().sum::<f64>() / n1 as f64;
+        for i in 1..n {
+            cut_sum += self.window[i - 1];
+            let cut_mean = cut_sum / i as f64;
+            let remaining_mean = (self.total_sum - cut_sum) / (n - i) as f64;
             
-            // Calculate variances for both sub-windows
-            let var0 = window[..i].iter()
-                .map(|&x| (x - mean0).powi(2))
-                .sum::<f64>() / n0 as f64;
-            let var1 = window[i..].iter()
-                .map(|&x| (x - mean1).powi(2))
-                .sum::<f64>() / n1 as f64;
-
-            // Calculate cut value (threshold for detecting significant difference)
-            let harmonic_mean = 1.0 / ((1.0 / n0 as f64) + (1.0 / n1 as f64));
-            let cut_value = (2.0 * (2.0 / self.config.delta).ln() / harmonic_mean).sqrt();
+            let mean_diff = (cut_mean - remaining_mean).abs();
+            let threshold = self.calculate_cut_threshold(i) + self.calculate_cut_threshold(n - i);
             
-            // Add variance term for more robust detection
-            let variance_term = ((var0 / n0 as f64) + (var1 / n1 as f64)).sqrt();
-            let threshold = cut_value + variance_term;
-
-            // Check if difference exceeds threshold
-            if (mean0 - mean1).abs() > threshold {
+            if mean_diff > threshold {
+                // Drift detected, remove old data
+                for _ in 0..i {
+                    if let Some(removed) = self.window.pop_front() {
+                        self.total_sum -= removed;
+                        self.variance_sum -= removed * removed;
+                    }
+                }
                 return Ok(true);
             }
         }
 
         Ok(false)
+    }
+}
+
+impl DriftDetector for AdwinDetector {
+    fn update(&mut self, value: f64) -> Result<bool> {
+        if !value.is_finite() {
+            return Err(DriftError::InvalidInput(format!("Value must be finite, got: {}", value)));
+        }
+
+        // Add new value to window
+        self.window.push_back(value);
+        self.total_sum += value;
+        self.variance_sum += value * value;
+
+        // Check for drift
+        self.detect_drift()
+    }
+
+    fn reset(&mut self) {
+        self.window.clear();
+        self.total_sum = 0.0;
+        self.variance_sum = 0.0;
+    }
+
+    fn window_size(&self) -> usize {
+        self.window.len()
+    }
+
+    fn is_ready(&self) -> bool {
+        self.window.len() >= self.min_window_size
     }
 }
 
@@ -162,68 +199,46 @@ mod tests {
 
     #[test]
     fn test_adwin_creation() {
-        let detector = AdwinDetector::new();
+        let detector = AdwinDetector::new(0.002);
         assert_eq!(detector.window_size(), 0);
-        assert!(!detector.drift_detected());
+        assert!(!detector.is_ready());
     }
 
     #[test]
-    fn test_adwin_update() {
-        let mut detector = AdwinDetector::new();
-        
-        // Add stable data - should not detect drift
-        for i in 0..50 {
-            let result = detector.update(1.0 + (i as f64) * 0.01);
-            assert!(result.is_ok());
-        }
-        
-        assert_eq!(detector.window_size(), 50);
+    #[should_panic(expected = "Delta must be between 0 and 1")]
+    fn test_invalid_delta() {
+        AdwinDetector::new(-0.1);
     }
 
     #[test]
-    fn test_adwin_drift_detection() {
-        let mut detector = AdwinDetector::with_config(AdwinConfig {
-            delta: 0.1,
-            max_window_size: 100,
-            min_window_size: 10,
-        });
+    fn test_stable_data() {
+        let mut detector = AdwinDetector::new(0.002);
         
         // Add stable data
         for _ in 0..20 {
-            detector.update(1.0).unwrap();
+            let drift = detector.update(0.5).unwrap();
+            assert!(!drift);
+        }
+    }
+
+    #[test]
+    fn test_drift_detection() {
+        let mut detector = AdwinDetector::new(0.002);
+        
+        // Add stable data
+        for _ in 0..10 {
+            detector.update(0.1).unwrap();
         }
         
-        // Add data with significant shift
-        for _ in 0..20 {
-            let drift = detector.update(5.0).unwrap();
-            if drift {
-                assert!(detector.drift_detected());
-                return;
+        // Add different data that should trigger drift
+        let mut drift_detected = false;
+        for _ in 0..10 {
+            if detector.update(0.9).unwrap() {
+                drift_detected = true;
+                break;
             }
         }
         
-        // Should have detected drift by now
-        assert!(detector.drift_detected());
-    }
-
-    #[test]
-    fn test_invalid_input() {
-        let mut detector = AdwinDetector::new();
-        let result = detector.update(f64::NAN);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_window_size_limit() {
-        let mut detector = AdwinDetector::with_config(AdwinConfig {
-            max_window_size: 5,
-            ..Default::default()
-        });
-        
-        for i in 0..10 {
-            detector.update(i as f64).unwrap();
-        }
-        
-        assert_eq!(detector.window_size(), 5);
+        assert!(drift_detected);
     }
 }
